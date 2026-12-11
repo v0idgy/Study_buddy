@@ -1,6 +1,7 @@
 ollama 
 matplotlib
 diffusers
+gradio
 numpy
 pandas 
 scikit-learn
