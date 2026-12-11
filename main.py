@@ -163,6 +163,10 @@ html, body, gradio-app {
 #nlm-studio-panel {
     order: 3;
     flex: 4 1 280px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    overflow: hidden !important;
 }
 .nlm-panel {
     background: var(--nlm-surface) !important;
@@ -203,9 +207,25 @@ html, body, gradio-app {
     max-height: 170px !important;
     overflow-y: auto !important;
 }
-#nlm-studio-notes {
-    max-height: 310px !important;
+#nlm-studio-tabs {
+    flex: 1 1 0 !important;
+    flex-shrink: 1 !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+}
+#nlm-studio-tabs > .tabitem,
+#nlm-studio-notes-tab {
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
     overflow-y: auto !important;
+}
+#nlm-studio-notes {
+    max-height: none !important;
+    min-height: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
     padding-right: 4px !important;
 }
 #nlm-diagram-status {
@@ -1474,8 +1494,8 @@ def _build_studio_panel() -> dict[str, Any]:
                 elem_classes=["nlm-studio-card"],
             )
 
-        with gr.Tabs():
-            with gr.Tab("Diagram"):
+        with gr.Tabs(elem_id="nlm-studio-tabs") as studio_tabs:
+            with gr.Tab("Diagram", id="diagram"):
                 diagram_output = gr.Image(
                     label="Generated Diagram",
                     type="filepath",
@@ -1508,13 +1528,13 @@ def _build_studio_panel() -> dict[str, Any]:
                         precision=0,
                     )
 
-            with gr.Tab("Notes"):
+            with gr.Tab("Notes", id="notes", elem_id="nlm-studio-notes-tab"):
                 studio_notes_output = gr.Markdown(
                     value="_Click **Study Guide**, **Key Concepts**, or **Briefing Doc** above._",
                     elem_id="nlm-studio-notes",
                 )
 
-            with gr.Tab("Gallery"):
+            with gr.Tab("Gallery", id="gallery"):
                 diagram_gallery = gr.Gallery(
                     label="Saved Diagrams",
                     value=_list_saved_diagrams(),
@@ -1522,7 +1542,7 @@ def _build_studio_panel() -> dict[str, Any]:
                     height=310,
                 )
 
-            with gr.Tab("Settings"):
+            with gr.Tab("Settings", id="settings"):
                 language_model_input = gr.Textbox(
                     label="Ollama Language Model",
                     value=DEFAULT_LANGUAGE_MODEL,
@@ -1551,6 +1571,7 @@ def _build_studio_panel() -> dict[str, Any]:
                 )
 
     return {
+        "studio_tabs": studio_tabs,
         "btn_diagram": btn_diagram,
         "btn_study_guide": btn_study_guide,
         "btn_key_concepts": btn_key_concepts,
@@ -1676,9 +1697,9 @@ def _wire_events(
         ],
         outputs=[studio["diagram_output"], studio["diagram_status"]],
     ).then(
-        fn=_list_saved_diagrams,
+        fn=lambda: (_list_saved_diagrams(), gr.update(selected="diagram")),
         inputs=None,
-        outputs=[studio["diagram_gallery"]],
+        outputs=[studio["diagram_gallery"], studio["studio_tabs"]],
     )
 
     for btn_key, kind in (
@@ -1687,14 +1708,17 @@ def _wire_events(
         ("btn_briefing", "briefing"),
     ):
         studio[btn_key].click(
-            fn=lambda sel, lm, em, tk, k=kind: generate_studio_note(k, sel, lm, em, tk),
+            fn=lambda sel, lm, em, tk, k=kind: (
+                generate_studio_note(k, sel, lm, em, tk),
+                gr.update(selected="notes"),
+            ),
             inputs=[
                 src["selected_sources"],
                 settings["language_model"],
                 settings["embedding_model"],
                 settings["top_k"],
             ],
-            outputs=[studio["studio_notes_output"]],
+            outputs=[studio["studio_notes_output"], studio["studio_tabs"]],
         )
 
 
