@@ -646,7 +646,7 @@ def split_text_into_chunks(text: str, max_chars: int = 700) -> list[str]:
             chunks.append(line)
             continue
         for start in range(0, len(line), max_chars):
-            part = line[start : start + max_chars].strip()
+            part = line[start:start + max_chars].strip()
             if part:
                 chunks.append(part)
     return chunks
@@ -1057,6 +1057,58 @@ def _retrieve_for_query(
         return [], format_retrieved_markdown([]), err
 
 
+def _generate_query_diagram(
+    query: str,
+    answer_text: str,
+    language_model: str,
+    diffusion_model: str,
+    diffusion_steps: int,
+) -> tuple[str | None, str]:
+    """Generate a diagram for a chat query and return (image_path, status_msg)."""
+    sd_prompt = build_diagram_prompt(
+        query,
+        answer_text,
+        language_model=language_model,
+        enhance_style=True,
+    )
+    try:
+        _, saved_path = generate_diagram_image(
+            prompt=sd_prompt,
+            model_id=diffusion_model,
+            num_inference_steps=diffusion_steps,
+        )
+        return str(saved_path), f"Diagram generated (`{saved_path}`)\n\n**Prompt:** {sd_prompt}"
+    except Exception as exc:
+        return None, f"Diagram generation failed: {exc}"
+
+
+def _stream_chat_tokens(
+    language_model: str,
+    messages: list[dict[str, str]],
+    history: list[dict[str, str]],
+    retrieved_md: str,
+) -> Generator[tuple[list[dict[str, str]], str | None, str, str, str], None, tuple[str, bool]]:
+    """Stream Ollama chat tokens into history and return (accumulated_text, had_error)."""
+    accumulated = ""
+    try:
+        stream = ollama.chat(model=language_model, messages=messages, stream=True)
+        for chunk in stream:
+            delta = chunk.get("message", {}).get("content", "")
+            if not delta:
+                continue
+            accumulated += delta
+            history[-1]["content"] = accumulated
+            yield history, None, "Streaming text response...", retrieved_md, ""
+    except Exception as exc:
+        history[-1]["content"] = (
+            f"Ollama chat failed ({exc}). Ensure Ollama is running and "
+            f"'{language_model}' is pulled."
+        )
+        yield history, None, "Chat generation error.", retrieved_md, ""
+        return "", True
+    return accumulated, False
+
+
 def handle_query(
     query: str,
     history: list[dict[str, str]] | None,
@@ -1071,13 +1123,7 @@ def handle_query(
     """Handle a user query: retrieve context, stream LLM response, and generate diagram if needed."""
     cleaned_query = (query or "").strip()
     if not cleaned_query:
-        yield (
-            list(history or []),
-            None,
-            "Please enter a query.",
-            format_retrieved_markdown([]),
-            "",
-        )
+        yield list(history or []), None, "Please enter a query.", format_retrieved_markdown([]), ""
         return
 
     updated_history = _append_chat_turn(history, cleaned_query)
@@ -1093,71 +1139,31 @@ def handle_query(
         return
 
     messages = build_rag_messages(cleaned_query, retrieved)
-    accumulated = ""
-    try:
-        stream = ollama.chat(model=language_model, messages=messages, stream=True)
-        for chunk in stream:
-            delta = chunk.get("message", {}).get("content", "")
-            if delta:
-                accumulated += delta
-                updated_history[-1]["content"] = accumulated
-                yield (
-                    updated_history,
-                    None,
-                    "Streaming text response...",
-                    retrieved_md,
-                    "",
-                )
-    except Exception as exc:
-        updated_history[-1]["content"] = (
-            f"Ollama chat failed ({exc}). Ensure Ollama is running and "
-            f"'{language_model}' is pulled."
-        )
-        yield updated_history, None, "Chat generation error.", retrieved_md, ""
+    accumulated, had_error = yield from _stream_chat_tokens(
+        language_model,
+        messages,
+        updated_history,
+        retrieved_md,
+    )
+    if had_error:
         return
 
     if not accumulated:
         updated_history[-1]["content"] = "_No response generated._"
 
     if not needs_architectural_diagram(cleaned_query, diagram_mode, language_model):
-        yield (
-            updated_history,
-            None,
-            "No architectural diagram needed for this query.",
-            retrieved_md,
-            "",
-        )
+        yield updated_history, None, "No architectural diagram needed for this query.", retrieved_md, ""
         return
 
-    yield (
-        updated_history,
-        None,
-        "Generating architectural diagram in Studio...",
-        retrieved_md,
-        "",
-    )
-    sd_prompt = build_diagram_prompt(
+    yield updated_history, None, "Generating architectural diagram in Studio...", retrieved_md, ""
+    img_path, status = _generate_query_diagram(
         cleaned_query,
         accumulated,
-        language_model=language_model,
-        enhance_style=True,
+        language_model,
+        diffusion_model,
+        diffusion_steps,
     )
-    try:
-        _, saved_path = generate_diagram_image(
-            prompt=sd_prompt,
-            model_id=diffusion_model,
-            num_inference_steps=diffusion_steps,
-        )
-        status = f"Diagram generated (`{saved_path}`)\n\n**Prompt:** {sd_prompt}"
-        yield updated_history, str(saved_path), status, retrieved_md, ""
-    except Exception as exc:
-        yield (
-            updated_history,
-            None,
-            f"Diagram generation failed: {exc}",
-            retrieved_md,
-            "",
-        )
+    yield updated_history, img_path, status, retrieved_md, ""
 
 
 def handle_direct_diagram(
