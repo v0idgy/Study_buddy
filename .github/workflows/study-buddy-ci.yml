@@ -1,0 +1,63 @@
+name: Study Buddy CI
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Validate & Smoke Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Sync dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Compile check and lint
+        run: |
+          uv run python -m py_compile main.py
+          uv run --with flake8 flake8 main.py --count --select=E9,F63,F7,F82 --show-source --statistics
+          uv run --with flake8 flake8 main.py --count --max-complexity=10 --max-line-length=127 --statistics
+
+      - name: Validate Jupyter notebooks JSON
+        run: |
+          uv run python -c "
+          import json, pathlib
+          for nb in sorted(pathlib.Path('notebooks').glob('*.ipynb')):
+              data = json.loads(nb.read_text(encoding='utf-8'))
+              assert 'cells' in data, f'Missing cells in {nb}'
+              print(f'Valid notebook: {nb} ({len(data[\"cells\"])} cells)')
+          "
+
+      - name: Smoke test Gradio app and core helpers
+        run: |
+          uv run python -c "
+          import gradio as gr
+          import main
+          assert abs(main.cosine_similarity([1, 0], [1, 0]) - 1.0) < 1e-9
+          chunks = main.split_text_into_chunks('Line A\n\nLine B')
+          assert chunks == ['Line A', 'Line B'], chunks
+          msgs = main.build_rag_messages('What is RAG?', [('RAG combines retrieval and LLMs.', 0.95)])
+          assert len(msgs) == 2 and 'Retrieved Context' in msgs[0]['content']
+          app = main.create_app('CI Smoke Test')
+          assert isinstance(app, gr.Blocks)
+          print('Gradio Blocks smoke test passed:', type(app))
+          "
